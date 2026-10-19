@@ -1,0 +1,413 @@
+================================================================================
+                    sandfleaOS Unified Interface API (v0.1-DRAFT)
+       A Capability-Based, Handle-Centric, Async-First OS Interface
+================================================================================
+
+DESIGN PHILOSOPHY
+-----------------
+1. Non-POSIX & Clean-Slate: No legacy baggage (no signals, no fork/exec model,
+   no global ambient authority).
+2. Wasm & Native Unified: Every syscall is designed to be cleanly callable from
+   both WebAssembly (Wasm3 host functions) and native x86_64 ELFs.
+3. Capability & Handle-Centric: Resources (Files, Procs, Shared Buffers, Surfaces,
+   Timers, IPC Channels) are represented by integer `handle_t` with explicit
+   permission masks (RIGHT_READ, RIGHT_WRITE, RIGHT_EXEC, RIGHT_TRANSFER).
+4. Async-First / Zero-Copy: High-bandwidth operations (disk, graphics, IPC) use
+   shared ring buffers or completion queues rather than blocking copy loops.
+
+================================================================================
+TABLE OF CONTENTS
+================================================================================
+Section 1: Types & Error Codes
+Section 2: Handle & Capability Management
+Section 3: Process & Thread Lifecycle
+Section 4: Virtual Memory & Shared Buffers
+Section 5: Storage & Unified File I/O
+Section 6: Async I/O (Ring Engine)
+Section 7: IPC (Message Channels & Rings)
+Section 8: Surface Compositor & Graphics
+Section 9: Input & Unified Event Subscriptions
+Section 10: Timers, Clocks & Profiling
+Section 11: System Information & Power
+
+================================================================================
+SECTION 1: TYPES & ERROR CODES
+================================================================================
+
+typedef i32  handle_t;     /* Opaque kernel resource handle (negative = invalid) */
+typedef u64  rights_t;     /* Bitmask of permitted operations on a handle       */
+typedef i32  status_t;     /* Return code (0 = SF_OK, negative = error)        */
+typedef u64  nanosecs_t;   /* Timestamp or duration in nanoseconds              */
+
+/* Capability Rights Bitmask */
+#define SF_RIGHT_NONE           (0ULL)
+#define SF_RIGHT_READ           (1ULL << 0)
+#define SF_RIGHT_WRITE          (1ULL << 1)
+#define SF_RIGHT_EXECUTE        (1ULL << 2)
+#define SF_RIGHT_MAP            (1ULL << 3)  /* Can be memory-mapped             */
+#define SF_RIGHT_TRANSFER       (1ULL << 4)  /* Can be sent over IPC to another proc */
+#define SF_RIGHT_DUPLICATE      (1ULL << 5)  /* Can create duplicate handle      */
+#define SF_RIGHT_ALL            (~0ULL)
+
+/* Standard Status Codes */
+#define SF_OK                   0
+#define SF_ERR_INVALID_HANDLE  -1
+#define SF_ERR_ACCESS_DENIED   -2
+#define SF_ERR_INVALID_ARG     -3
+#define SF_ERR_NOT_FOUND       -4
+#define SF_ERR_OUT_OF_MEMORY   -5
+#define SF_ERR_BUFFER_TOO_SMALL -6
+#define SF_ERR_BUSY            -7
+#define SF_ERR_WOULD_BLOCK     -8
+#define SF_ERR_TIMED_OUT       -9
+#define SF_ERR_UNSUPPORTED     -10
+#define SF_ERR_BROKEN_PIPE     -11
+#define SF_ERR_ALREADY_EXISTS  -12
+
+================================================================================
+SECTION 2: HANDLE & CAPABILITY MANAGEMENT
+================================================================================
+
+/*
+ * sf_handle_close
+ * Closes an open resource handle. When the last handle to a kernel object
+ * is closed, its backing resources are freed.
+ */
+status_t sf_handle_close(handle_t handle);
+
+/*
+ * sf_handle_duplicate
+ * Duplicates `handle`, optionally restricting its capability rights.
+ * `new_rights` must be a subset of the original handle's rights.
+ */
+status_t sf_handle_duplicate(handle_t handle, rights_t new_rights, handle_t *out_handle);
+
+/*
+ * sf_handle_query_rights
+ * Returns the capability rights attached to a handle.
+ */
+status_t sf_handle_query_rights(handle_t handle, rights_t *out_rights);
+
+================================================================================
+SECTION 3: PROCESS & THREAD LIFECYCLE
+================================================================================
+
+typedef struct {
+    const char  *path;            /* Path to WASM or ELF binary               */
+    const char **argv;            /* Argument vector                          */
+    u32          argc;
+    handle_t     stdio_handles[3];/* In/Out/Err (or channel handles)          */
+    u32          stack_kb;        /* Requested stack size (0 = default)       */
+    u32          flags;           /* SF_PROC_DETACHED, SF_PROC_SUSPENDED, etc. */
+} sf_proc_spawn_opts_t;
+
+/*
+ * sf_proc_spawn
+ * Spawns a new isolated process. Returns a handle to the process object.
+ */
+status_t sf_proc_spawn(const sf_proc_spawn_opts_t *opts, handle_t *out_proc);
+
+/*
+ * sf_proc_exit
+ * Terminates the calling process with `exit_code`.
+ */
+_Noreturn void sf_proc_exit(i32 exit_code);
+
+/*
+ * sf_proc_wait
+ * Waits for a process handle to terminate. Retrieves exit code.
+ * `timeout_ns`: 0 for non-blocking poll, -1 for infinite wait.
+ */
+status_t sf_proc_wait(handle_t proc_handle, nanosecs_t timeout_ns, i32 *out_exit_code);
+
+/*
+ * sf_proc_kill
+ * Forcibly terminates the target process handle.
+ */
+status_t sf_proc_kill(handle_t proc_handle);
+
+/*
+ * sf_thread_yield
+ * Voluntarily relinquishes the remainder of the current scheduler timeslice.
+ */
+status_t sf_thread_yield(void);
+
+================================================================================
+SECTION 4: VIRTUAL MEMORY & SHARED BUFFERS
+================================================================================
+
+/*
+ * sf_mem_shmem_create
+ * Creates an anonymous shared memory object backed by physical pages.
+ * Returns a handle that can be mapped or transferred via IPC.
+ */
+status_t sf_mem_shmem_create(u64 size_bytes, rights_t rights, handle_t *out_shmem);
+
+/*
+ * sf_mem_map
+ * Maps a shared memory or device handle into the process address space.
+ */
+status_t sf_mem_map(handle_t shmem_handle, u64 offset, u64 length, u32 flags, void **out_addr);
+
+/*
+ * sf_mem_unmap
+ * Unmaps previously mapped memory region.
+ */
+status_t sf_mem_unmap(void *addr, u64 length);
+
+================================================================================
+SECTION 5: STORAGE & UNIFIED FILE I/O
+================================================================================
+
+#define SF_O_READ      (1 << 0)
+#define SF_O_WRITE     (1 << 1)
+#define SF_O_CREATE    (1 << 2)
+#define SF_O_TRUNCATE  (1 << 3)
+#define SF_O_APPEND    (1 << 4)
+
+#define SF_SEEK_SET    0
+#define SF_SEEK_CUR    1
+#define SF_SEEK_END    2
+
+typedef struct {
+    u64 size;
+    u64 created_time;
+    u64 modified_time;
+    u32 attributes;   /* File, Directory, Device, Symlink */
+} sf_file_stat_t;
+
+/*
+ * sf_fs_open
+ * Opens a file by path (e.g., "//A/doom/DOOM1.WAD" or "relative/path").
+ * Returns a handle with read/write rights matching the flags.
+ */
+status_t sf_fs_open(const char *path, u32 open_flags, handle_t *out_file);
+
+/*
+ * sf_fs_read / sf_fs_write
+ * Synchronous stream/block I/O.
+ */
+status_t sf_fs_read(handle_t file_handle, void *buffer, u64 count, u64 *out_actual);
+status_t sf_fs_write(handle_t file_handle, const void *buffer, u64 count, u64 *out_actual);
+
+/*
+ * sf_fs_seek
+ * Moves the file offset.
+ */
+status_t sf_fs_seek(handle_t file_handle, i64 offset, u32 whence, u64 *out_new_pos);
+
+/*
+ * sf_fs_stat
+ * Retrieves metadata for a file handle.
+ */
+status_t sf_fs_stat(handle_t file_handle, sf_file_stat_t *out_stat);
+
+/*
+ * sf_fs_sync
+ * Flushes dirty blocks/inodes to disk backend.
+ */
+status_t sf_fs_sync(handle_t file_handle);
+
+================================================================================
+SECTION 6: ASYNC I/O (RING ENGINE)
+================================================================================
+High-performance lock-free submission and completion rings (zero-syscall I/O).
+
+typedef struct {
+    u8       opcode;       /* SF_OP_READ, SF_OP_WRITE, SF_OP_FSYNC, SF_OP_IPC */
+    u8       flags;
+    handle_t handle;       /* Target handle (file, socket, pipe)             */
+    u64      user_data;    /* Tag echoed back in completion event            */
+    u64      buf_offset;   /* Buffer pointer / memory offset                 */
+    u64      length;       /* Byte count                                     */
+    u64      offset;       /* File seek position (for pread/pwrite)          */
+} sf_sqe_t;
+
+typedef struct {
+    u64      user_data;    /* Tag from matching SQE                          */
+    i64      result;       /* Bytes transferred or negative status code      */
+    u32      flags;
+} sf_cqe_t;
+
+/*
+ * sf_ring_create
+ * Sets up a user/kernel shared submission and completion ring.
+ */
+status_t sf_ring_create(u32 ring_depth, handle_t *out_ring);
+
+/*
+ * sf_ring_enter
+ * Submits pending SQEs and optionally waits for `min_complete` events.
+ */
+status_t sf_ring_enter(handle_t ring_handle, u32 to_submit, u32 min_complete, nanosecs_t timeout_ns);
+
+================================================================================
+SECTION 7: IPC (MESSAGE CHANNELS & RINGS)
+================================================================================
+
+/*
+ * sf_channel_create
+ * Creates a bidirectional IPC message channel. Returns two connected endpoints.
+ * Handles or raw byte payloads can be transferred through the channel.
+ */
+status_t sf_channel_create(u32 capacity_bytes, handle_t *out_end_a, handle_t *out_end_b);
+
+/*
+ * sf_channel_send
+ * Sends a message and an optional array of handles to the other endpoint.
+ * Transferred handles are atomically moved to the receiver's handle table.
+ */
+status_t sf_channel_send(handle_t channel_handle, const void *payload, u32 payload_size,
+                         const handle_t *handles, u32 handle_count);
+
+/*
+ * sf_channel_recv
+ * Receives the next message and any transferred handles from the channel.
+ */
+status_t sf_channel_recv(handle_t channel_handle, void *payload_buf, u32 buf_size, u32 *out_actual_payload,
+                         handle_t *out_handles, u32 max_handles, u32 *out_actual_handles);
+
+================================================================================
+SECTION 8: SURFACE COMPOSITOR & GRAPHICS
+================================================================================
+sandfleaOS native windowing & 2D/3D graphics client API.
+
+#define SF_PIXEL_FORMAT_RGBA8888  1
+#define SF_PIXEL_FORMAT_BGRA8888  2
+#define SF_PIXEL_FORMAT_RGB565    3
+
+typedef struct {
+    u32 width;
+    u32 height;
+    u32 format;
+    u32 flags;             /* SF_SURF_TRANSPARENT, SF_SURF_FULLSCREEN, etc.  */
+    const char *title;
+} sf_surf_create_opts_t;
+
+typedef struct {
+    u32 x, y, width, height;
+} sf_rect_t;
+
+/*
+ * sf_surf_create
+ * Requests a new composited window surface from the Window Manager.
+ */
+status_t sf_surf_create(const sf_surf_create_opts_t *opts, handle_t *out_surf);
+
+/*
+ * sf_surf_get_buffer
+ * Retrieves a shared-memory handle to the surface's pixel backing buffer.
+ * Client can map this for direct zero-copy drawing.
+ */
+status_t sf_surf_get_buffer(handle_t surf_handle, handle_t *out_shmem_handle, u32 *out_stride_bytes);
+
+/*
+ * sf_surf_commit
+ * Signals the compositor that the surface has finished drawing.
+ * `damage_rects`: Array of bounding boxes that changed (enables partial repaints).
+ */
+status_t sf_surf_commit(handle_t surf_handle, const sf_rect_t *damage_rects, u32 rect_count);
+
+/*
+ * sf_surf_set_title / sf_surf_set_pos
+ */
+status_t sf_surf_set_title(handle_t surf_handle, const char *title);
+status_t sf_surf_set_bounds(handle_t surf_handle, i32 x, i32 y, u32 width, u32 height);
+
+================================================================================
+SECTION 9: INPUT & UNIFIED EVENT SUBSCRIPTIONS
+================================================================================
+
+#define SF_EVENT_KEY           1  /* Key press / release                        */
+#define SF_EVENT_MOUSE_MOVE    2  /* Relative or absolute mouse delta           */
+#define SF_EVENT_MOUSE_BUTTON  3  /* Button click / release                     */
+#define SF_EVENT_SURF_RESIZE   4  /* Surface dimensions changed                 */
+#define SF_EVENT_SURF_FOCUS    5  /* Window gained / lost focus                 */
+#define SF_EVENT_SURF_CLOSE    6  /* User clicked close button                  */
+#define SF_EVENT_CHANNEL_READY 7  /* IPC channel has data waiting               */
+#define SF_EVENT_TIMER         8  /* Scheduled timer expired                    */
+
+typedef struct {
+    u32 type;
+    nanosecs_t timestamp;
+    union {
+        struct { u32 keycode; u8 is_down; u8 modifiers; } key;
+        struct { i32 dx; i32 dy; i32 x; i32 y; } mouse_move;
+        struct { u8 button; u8 is_down; } mouse_btn;
+        struct { u32 new_width; u32 new_height; } resize;
+        struct { handle_t target_handle; u32 ready_flags; } ready;
+    } data;
+} sf_event_t;
+
+/*
+ * sf_event_poll
+ * Fetches the next event queued for the process or surface.
+ * `timeout_ns`: 0 = non-blocking check, -1 = block until event arrives.
+ */
+status_t sf_event_poll(handle_t queue_handle, nanosecs_t timeout_ns, sf_event_t *out_event);
+
+================================================================================
+SECTION 10: TIMERS, CLOCKS & PROFILING
+================================================================================
+
+#define SF_CLOCK_MONOTONIC  0   /* Non-decreasing uptime clock                */
+#define SF_CLOCK_REALTIME   1   /* Wall-clock real time                       */
+
+/*
+ * sf_clock_get
+ * Returns current timestamp in nanoseconds.
+ */
+status_t sf_clock_get(u32 clock_id, nanosecs_t *out_time);
+
+/*
+ * sf_sleep
+ * Suspends current thread for specified nanosecond duration.
+ */
+status_t sf_sleep(nanosecs_t duration_ns);
+
+/*
+ * sf_timer_create
+ * Creates a timer object handle that generates periodic or one-shot SF_EVENT_TIMER.
+ */
+status_t sf_timer_create(nanosecs_t initial_delay, nanosecs_t period_ns, handle_t *out_timer);
+
+/*
+ * sf_perf_mark
+ * Injects a formatted scope tag into the kernel profile tracer (COM3).
+ */
+status_t sf_perf_mark(const char *tag);
+
+================================================================================
+SECTION 11: SYSTEM INFORMATION & POWER
+================================================================================
+
+typedef struct {
+    char cpu_model[48];
+    char cpu_vendor[16];
+    u32  cpu_logical_cores;
+    u64  cpu_base_mhz;
+    u64  total_phys_mem_bytes;
+    u64  free_phys_mem_bytes;
+    u32  drive_count;
+    char active_drive_letter;
+} sf_sys_info_t;
+
+/*
+ * sf_sys_info
+ * Queries hardware topology, memory utilization, and active disks.
+ */
+status_t sf_sys_info(sf_sys_info_t *out_info);
+
+#define SF_POWER_REBOOT    1
+#define SF_POWER_SHUTDOWN  2
+#define SF_POWER_SLEEP     3
+
+/*
+ * sf_sys_power
+ * Requests a system power state transition (requires administrative capability).
+ */
+status_t sf_sys_power(u32 power_action);
+
+================================================================================
+                            END OF SPECIFICATION
+================================================================================

@@ -1,0 +1,264 @@
+================================================================================
+                    sandfleaOS Lifters (v0.1-DRAFT / CONCEPT)
+          Location-Transparent Compute, Offload & Migration Across Machines
+================================================================================
+
+OVERVIEW
+--------
+A "lifter" is anything that can carry work: a local CPU, a GPU, an NPU, a
+display, a storage server, or an entire remote machine. Programs (primarily
+Wasm components) don't care where their resources physically live; they hold
+handles, and the system decides (or the user overrides) which lifter backs
+each one.
+
+Goals:
+  - Offload heavy work to stronger machines (laptop frontend, desktop GPU
+    inference backend) with no app-specific networking code.
+  - Re-place work as conditions change (battery low -> fall back to local CPU;
+    on desk with ethernet -> push work to the desktop).
+  - Blur machine boundaries: drag a window to another computer and the program
+    moves with it; tunnel GUIs between systems.
+
+Non-goals:
+  - Hiding the network entirely. Latency, bandwidth and partial failure are
+    real (see Waldo et al., "A Note on Distributed Computing", 1994). The
+    design exposes cost and failure instead of pretending they don't exist.
+
+Prior art: Plan 9 (`cpu`, 9P, per-process namespaces), Inferno (Dis VM +
+Styx: portable bytecode + network resource protocol), Sprite / MOSIX (process
+migration and the residual dependency problem), Fuchsia/Zircon (handles,
+channels, namespaces), Arcan A12 / early X11 / RDP GDI remoting (GUI
+tunneling).
+
+================================================================================
+1. CORE PRINCIPLE: CODE MOVES EASILY, HANDLES DON'T
+================================================================================
+Moving a Wasm module is trivial: it's bytes. The hard part is everything the
+module is attached to (files, sockets, GPU buffers, windows).
+
+So: every resource a program touches is a capability handle that speaks a
+message protocol, and the program never knows where it lives. Offloading or
+migrating a program means rebinding its handles to different providers.
+
+This matches Wasm's import/export model directly, and the existing interface
+API (handles + rights + channels that carry handles) is the foundation.
+
+Handle portability classes:
+  PORTABLE    channels, timers, event queues     -> proxied or recreated
+  PROXIABLE   files, namespaces, surfaces        -> forwarded over a channel
+  LOCAL-ONLY  mapped shmem, raw device handles   -> must be copied/synced, or
+                                                    pins the process to its node
+
+================================================================================
+2. LIFTER KINDS
+================================================================================
+Not every lifter runs Wasm. A GPU accepts kernel submissions; a remote node
+accepts whole component instances. A lifter is therefore "a handle that speaks
+some protocol over a channel", tagged with a kind:
+
+  SF_LIFTER_EXEC     runs Wasm components (local CPU, remote node)
+  SF_LIFTER_ACCEL    accepts job submissions (GPU, NPU)
+  SF_LIFTER_DISPLAY  hosts surfaces (local compositor, remote compositor)
+  SF_LIFTER_STORAGE  serves a namespace
+
+A remote machine simply contributes more entries to the lifter list. Its GPU
+is an ACCEL lifter that happens to have a high latency cost from here.
+
+================================================================================
+3. COST MODEL & PLACEMENT
+================================================================================
+Lifters advertise a cost model, refreshed by the system as conditions change:
+
+  latency_ns      round trip from the calling node
+  bandwidth_bps   link bandwidth to the lifter
+  compute_score   relative throughput
+  energy_cost     relative energy cost, from the caller's point of view
+  mem_bytes       available memory
+
+Programs declare intent rather than location:
+
+  SF_PLACE_LATENCY     interactive; keep round trips short
+  SF_PLACE_THROUGHPUT  batch; go wherever the most compute is
+  SF_PLACE_LOW_POWER   prefer cheap-energy lifters
+  SF_PLACE_NEAR_DATA   follow the namespace/buffers (data gravity)
+  SF_PLACE_PINNED      never migrate
+
+The scheduler matches hints against costs. Users/apps can always override by
+passing an explicit lifter handle. "Chosen naturally, overridable explicitly."
+
+Data gravity: for workloads like LLM inference, the weights (tens of GB) matter
+far more than the code. Default to moving compute to data.
+
+================================================================================
+4. DRAFT API (would become Section 12 of os_interface_api.txt)
+================================================================================
+
+#define SF_LIFTER_EXEC     1
+#define SF_LIFTER_ACCEL    2
+#define SF_LIFTER_DISPLAY  3
+#define SF_LIFTER_STORAGE  4
+
+#define SF_LIFTER_F_REMOTE   (1 << 0)
+#define SF_LIFTER_F_BATTERY  (1 << 1)
+#define SF_LIFTER_F_METERED  (1 << 2)
+
+typedef struct {
+    u64  lifter_id;
+    u32  kind;
+    u32  flags;
+    char name[32];          /* "desktop/gpu0", "local/cpu"                  */
+    u64  node_id;           /* which machine                                 */
+    nanosecs_t latency_ns;
+    u64  bandwidth_bps;
+    u32  compute_score;
+    u32  energy_cost;
+    u64  mem_bytes;
+} sf_lifter_info_t;
+
+/*
+ * sf_lifter_enum
+ * Lists lifters visible to the caller (local and remote).
+ */
+status_t sf_lifter_enum(sf_lifter_info_t *out, u32 max, u32 *out_count);
+
+/*
+ * sf_lifter_open
+ * Opens a handle to a lifter, which is then passed to spawn or used directly
+ * (ACCEL lifters accept job submissions over the returned channel-like handle).
+ */
+status_t sf_lifter_open(u64 lifter_id, rights_t rights, handle_t *out_lifter);
+
+#define SF_PLACE_LATENCY      (1 << 0)
+#define SF_PLACE_THROUGHPUT   (1 << 1)
+#define SF_PLACE_LOW_POWER    (1 << 2)
+#define SF_PLACE_NEAR_DATA    (1 << 3)
+#define SF_PLACE_PINNED       (1 << 4)
+
+/* Revised spawn options: module bytes + namespace instead of a global path. */
+typedef struct {
+    handle_t     module;           /* Wasm bytes (not a path)                 */
+    handle_t     namespace;        /* The process's entire view of storage    */
+    handle_t     lifter;           /* Explicit target, or invalid = auto      */
+    u32          place_hints;
+    const char **argv;
+    u32          argc;
+    handle_t     stdio_handles[3];
+    u32          flags;
+} sf_proc_spawn_opts_t;
+
+/*
+ * sf_proc_migrate
+ * Snapshots a (Wasm) process at a quiescent point, ships it to the target
+ * lifter, restores it and rebinds its handles. Fails with SF_ERR_UNSUPPORTED
+ * for native processes or processes holding LOCAL-ONLY handles.
+ */
+status_t sf_proc_migrate(handle_t proc, handle_t target_lifter);
+
+#define SF_EVENT_LIFTER_CHANGED 9  /* cost/power change, node lost or found */
+
+================================================================================
+5. REQUIRED CHANGES TO THE INTERFACE API
+================================================================================
+Places where os_interface_api.txt currently assumes a single machine:
+
+  sf_fs_open(path), "//A/"
+      Global paths are ambient authority (contradicts principle 3) and don't
+      exist on remote nodes. -> Per-process namespaces passed as handles at
+      spawn (Plan 9 / Fuchsia style).
+
+  sf_proc_spawn(path)
+      Remote nodes don't have the path. -> Spawn from a module handle +
+      namespace handle + optional lifter handle (see above).
+
+  sf_mem_shmem / sf_mem_map
+      Shared memory cannot span machines. -> SF_RIGHT_MAP is local-only.
+      Off-node buffers become copy-on-sync with explicit sync points, the way
+      GPU buffers already work.
+
+  sf_surf_get_buffer
+      Pixel buffers alone mean streaming video. -> Keep the pixel path; add a
+      command-list surface mode (draw ops + uploaded assets) that tunnels
+      cheaply. Damage rects on sf_surf_commit already help the pixel path.
+
+  sf_sys_info
+      Describes one box. -> Extend/replace with sf_lifter_enum.
+
+  Error codes
+      BROKEN_PIPE conflates "peer closed" with "network vanished".
+      -> Add SF_ERR_PEER_LOST and SF_ERR_UNREACHABLE.
+
+  Rights
+      Nothing controls whether a handle may leave the machine.
+      -> Add SF_RIGHT_EXPORT. Without it a handle cannot be proxied off-node.
+
+  Timestamps
+      Monotonic clocks differ between machines. -> Proxies translate, or events
+      carry the source node.
+
+================================================================================
+6. MIGRATION ("DRAG A WINDOW TO ANOTHER COMPUTER")
+================================================================================
+Snapshot = linear memory + globals + tables + call stack + handle table.
+
+The catch: the Wasm call stack is not introspectable from inside the module.
+Options:
+  a) The runtime owns the stack. Wasm3 is an interpreter, so this is realistic.
+  b) Asyncify-style instrumentation so the module can unwind/rewind itself.
+  c) Only migrate at quiescent points (event loop idle). Easiest, and covers
+     GUI apps well since they are idle most of the time.
+
+Then: ship snapshot -> restore -> rebind handles (surface moves to the new
+node's compositor; files are proxied back or copied; channels re-route).
+
+Native ELF processes are always pinned to their node. They may still *use*
+remote lifters through channels, but only Wasm processes migrate.
+
+================================================================================
+7. GUI TUNNELING
+================================================================================
+Design the compositor protocol to be network-transparent from day one:
+  - Async messages only, no synchronous round trips.
+  - Prefer scene graphs / display lists + asset uploads over raw pixels.
+  - Encoded video as a fallback for pixel-buffer surfaces.
+  - If the local compositor speaks the same protocol, "remote window" stops
+    being a special case.
+
+================================================================================
+8. FAILURE & TRUST
+================================================================================
+Partial failure: a remote lifter can vanish mid-job (laptop leaves wifi).
+Define the semantics up front:
+  - Jobs submitted to ACCEL/EXEC lifters are either idempotent or checkpointed.
+  - Loss surfaces as SF_ERR_PEER_LOST + SF_EVENT_LIFTER_CHANGED; the scheduler
+    may re-place non-pinned work automatically.
+
+Trust: offloading means the remote node sees your data and runs your code.
+  - Node identity (keys), encrypted channels between nodes.
+  - Capabilities narrowed before export (e.g. "read these weights, nothing
+    else"); SF_RIGHT_EXPORT gates what can leave at all.
+
+================================================================================
+9. WORKED EXAMPLE: LOCAL LLM WITH A REMOTE WORKER
+================================================================================
+  1. Frontend component runs on the laptop, bound to the local DISPLAY lifter.
+  2. It spawns the inference component with lifter = desktop EXEC lifter (or
+     hints = THROUGHPUT | NEAR_DATA and lets the scheduler pick).
+  3. The inference component opens desktop/gpu0 as an ACCEL lifter, which is
+     local from its point of view.
+  4. Only the channel carrying prompts and tokens crosses the network.
+  5. Laptop goes on battery / desktop disappears -> SF_EVENT_LIFTER_CHANGED;
+     the scheduler re-places the inference component onto local/cpu.
+
+================================================================================
+10. SUGGESTED BUILD ORDER
+================================================================================
+  1. Location-transparent channels (local + remote implementations, same API).
+  2. Lifter descriptor + registry, discovery, cost advertisement.
+  3. Remote instantiation of a stateless component (the LLM demo).
+  4. Placement policy with hints and overrides.
+  5. Network-transparent compositor protocol.
+  6. Live migration at quiescent points -> window dragging.
+
+================================================================================
+                            END OF DOCUMENT
+================================================================================

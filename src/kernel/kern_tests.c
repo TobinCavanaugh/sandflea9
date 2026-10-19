@@ -1411,7 +1411,7 @@ static volatile u32  g_recv_waiting_channel = 1;
         PROFILE_SCOPE("cmd:lsr");
         // `lsr [path]` — recursive dir listing via the foreground lsr.wasm.
         char *path = null;
-        if (word->next != null) {
+        if (word->next != null && word->next->len > 0) {
             path = str_view_to_c(word->next->text);
         }
         char *argv[2] = { "lsr", path };
@@ -1634,7 +1634,7 @@ static volatile u32  g_recv_waiting_channel = 1;
         PROFILE_SCOPE("cmd:cat");
         // `cat [path]` — foreground cat.wasm.
         char *path = null;
-        if (word->next != null) {
+        if (word->next != null && word->next->len > 0) {
             path = str_view_to_c(word->next->text);
         }
         char *argv[2] = { "cat", path };
