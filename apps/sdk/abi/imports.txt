@@ -1,0 +1,125 @@
+# sandfleaOS host import table (MIRROR — the kernel repo is the source of truth)
+#
+# Mirrored by hand from TobinCavanaugh/sandflea9 @ cb4812f (2026-12-17):
+#   src/kernel/wasm_spawn.c   (WASI + env.*)
+#   src/kernel/kern_compositor.c (display/window/surface/winput/wm/proc/input)
+#   src/kernel/wasm3-0.5.0/source/m3_api_libc.c (m3_LinkLibC shims; upstream v0.5.0)
+# The kernel does not version its ABI yet, so this snapshot is "abi 0".
+# When the kernel grows an ABI_VERSION / machine-readable import list,
+# replace this file with a copy of that (see docs/kernel-integration.md).
+#
+# Format:   module  name  signature  class
+#   signature: wasm3 notation  ret(args), i=i32 I=i64 f=f32 F=f64 v=void, *=pointer(i32)
+#   class:
+#     app         callable by any app
+#     compositor  kernel checks caller == compositor pid; apps must not import
+#     program     per-program contract (doom/quake via link_extra); apps must not import
+#
+abi 0
+
+# --- wasi_snapshot_preview1 (kernel-native subset) -------------------------
+wasi_snapshot_preview1  args_sizes_get       i(ii)          app
+wasi_snapshot_preview1  args_get             i(ii)          app
+wasi_snapshot_preview1  environ_sizes_get    i(ii)          app
+wasi_snapshot_preview1  environ_get          i(ii)          app
+wasi_snapshot_preview1  fd_close             i(i)           app
+wasi_snapshot_preview1  fd_fdstat_get        i(ii)          app
+wasi_snapshot_preview1  fd_fdstat_set_flags  i(ii)          app
+wasi_snapshot_preview1  fd_prestat_dir_name  i(iii)         app
+wasi_snapshot_preview1  fd_prestat_get       i(ii)          app
+wasi_snapshot_preview1  fd_read              i(iiii)        app
+wasi_snapshot_preview1  fd_seek              i(iIii)        app
+wasi_snapshot_preview1  fd_write             i(iiii)        app
+wasi_snapshot_preview1  path_open            i(iiiiiIIii)   app
+wasi_snapshot_preview1  proc_exit            v(i)           app
+wasi_snapshot_preview1  random_get           i(ii)          app
+wasi_snapshot_preview1  clock_time_get       i(iIi)         app
+wasi_snapshot_preview1  clock_res_get        i(ii)          app
+wasi_snapshot_preview1  fd_datasync          i(i)           app
+wasi_snapshot_preview1  path_filestat_get    i(iiiii)       app
+wasi_snapshot_preview1  fd_filestat_get      i(ii)          app
+# NOT provided (wasi-libc pulls some in; stub or avoid): poll_oneoff, fd_readdir,
+# path_create_directory, path_unlink_file, path_rename, sched_yield, fd_pread,
+# fd_pwrite, fd_tell, fd_filestat_set_*, sock_*.
+# Note: the kernel intends to alias wasi_unstable.fd_seek, but the LINK macro
+# uses `ns`, so it re-links preview1 instead; wasi_unstable is not listed here.
+
+# --- env: sandflea legacy / native ----------------------------------------
+env  fd_open             i(i)       app
+env  fd_read             i(iii)     app
+env  fd_close            i(i)       app
+env  fd_write            i(iiii)    app
+env  ls                  i(i)       app
+env  lsr                 i(i)       app
+env  get_arg_count       i()        app
+env  get_arg             i(iii)     app
+env  get_arg_i32         i(i)       app
+env  getcwd              i(ii)      app
+env  shell_exec          i(iiii)    app
+env  ipc_get_pid         i()        app
+env  ipc_shm_create      i(i)       app
+env  ipc_shm_attach      i(i)       app
+env  ipc_shm_detach      i(i)       app
+env  ipc_shm_read_byte   i(ii)      app
+env  ipc_shm_write_byte  i(iii)     app
+env  ipc_shm_read        i(iiii)    app
+env  ipc_shm_write       i(iiii)    app
+env  ipc_signal_send     i(ii)      app
+env  ipc_signal_wait     i(i)       app
+
+# --- env: wasm3 m3_LinkLibC shims (upstream v0.5.0) ------------------------
+env  _debug    i(*i)    app
+env  _memset   *(*ii)   app
+env  _memmove  *(**i)   app
+env  _memcpy   *(**i)   app
+env  _abort    v()      app
+env  _exit     v(i)     app
+env  clock_ms  i()      app
+env  printf    i(**)    app
+
+# --- display / window / surface / winput -----------------------------------
+display  getResolution    i()          app
+display  claimBuffer      i()          app
+display  present          i(i)         app
+display  presentRect      i(iiiii)     app
+display  fillRect         i(iiiiii)    app
+display  copyBuffer       i(ii)        app
+display  claimCompositor  i()          compositor
+display  blitFromPid      i(iiiiiii)   compositor
+window   create           i(iiiiiii)   app
+window   destroy          i(i)         app
+window   setTitle         i(iii)       app
+window   setSize          i(iii)       app
+surface  attach           i(iiiii)     app
+surface  commit           i(i)         app
+surface  commitRect       i(iiiii)     app
+winput   poll             i(iii)       app
+input    pollEvents       i(ii)        compositor
+wm       pollEvents       i(ii)        compositor
+wm       blitSurface      i(iiiiiii)   compositor
+wm       routeInput       i(iiiii)     compositor
+wm       getWindowInfo    i(ii)        compositor
+proc     spawn            i(iii)       compositor
+proc     dequeueSpawn     i()          compositor
+proc     signal           i(iii)       compositor
+
+# --- per-program contracts (not general ABI) --------------------------------
+console         onErrorMessage      v(ii)     program
+console         onInfoMessage       v(ii)     program
+gameSaving      readSaveGame        i(ii)     program
+gameSaving      sizeOfSaveGame      i(i)      program
+gameSaving      writeSaveGame       i(iii)    program
+loading         onGameInit          v(ii)     program
+loading         readWads            v(ii)     program
+loading         wadSizes            v(ii)     program
+runtimeControl  timeInMilliseconds  I()       program
+ui              drawFrame           v(i)      program
+env  quake_wasm_fd_open            i(ii)     program
+env  quake_wasm_fd_read            i(iii)    program
+env  quake_wasm_fd_write           i(iii)    program
+env  quake_wasm_fd_seek            i(iii)    program
+env  quake_wasm_fd_close           i(i)      program
+env  quake_wasm_fd_size            i(i)      program
+env  quake_wasm_log                v(ii)     program
+env  quake_wasm_time_milliseconds  I()       program
+env  quake_wasm_draw_frame         v(iiiii)  program

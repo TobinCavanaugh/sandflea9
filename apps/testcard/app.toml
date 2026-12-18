@@ -1,0 +1,8 @@
+# sandflea app marker: build/build_filesystem.sh discovers apps/*/app.toml
+[app]
+name = "testcard"
+version = "0.1.0"
+description = "Display test card demo (draws via the sandflea display imports)"
+drive = "A"            # drive to stage into (A = boot drive)
+dest = "demo"           # directory on that drive; installed as demo/testcard.wasm
+# extra = ["file.txt"]  # optional extra files (relative to this dir) staged alongside

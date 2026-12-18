@@ -1,0 +1,8 @@
+# sandflea app marker: build/build_filesystem.sh discovers apps/*/app.toml
+[app]
+name = "sha256sum"
+version = "0.1.0"
+description = "Compute and check SHA-256 checksums"
+drive = "A"            # drive to stage into (A = boot drive)
+dest = "bin"           # directory on that drive; installed as bin/sha256sum.wasm
+# extra = ["file.txt"]  # optional extra files (relative to this dir) staged alongside

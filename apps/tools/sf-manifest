@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""sf-manifest — describe a built app from its own import section.
+
+  sf-manifest apps/wc/app.toml build/wc.wasm -o build/wc.json
+
+The import list IS the app's capability request: nothing outside it can be
+called. Grouping by module gives the future per-hash permission sidecar
+(sandflea9 media/writings/permissions.md) for free, and it can never drift
+from what the binary actually does, because it is read from the binary.
+"""
+import argparse, hashlib, json, os, sys, tomllib
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sfwasm
+
+
+def manifest(toml_path, wasm_path, abi_path):
+    meta = tomllib.load(open(toml_path, "rb"))
+    app = meta.get("app", meta)
+    for k in ("name", "version"):
+        if k not in app:
+            raise SystemExit(f"{toml_path}: missing app.{k}")
+    data = open(wasm_path, "rb").read()
+    info = sfwasm.parse(wasm_path)
+    abi_version, _ = sfwasm.load_abi(abi_path)
+    groups = {}
+    for imp in info["imports"]:
+        groups.setdefault(imp["module"], []).append(
+            {"name": imp["name"], "sig": imp.get("sig")} if imp["kind"] == "func"
+            else {"name": imp["name"], "kind": imp["kind"]})
+    for v in groups.values():
+        v.sort(key=lambda e: e["name"])
+    return {
+        "schema": 1,
+        "name": app["name"],
+        "version": app["version"],
+        "description": app.get("description", ""),
+        "file": os.path.basename(wasm_path),
+        "size": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "abi": abi_version,
+        "entry": "_start",
+        "imports": dict(sorted(groups.items())),
+        "exports": sorted(e["name"] for e in info["exports"]),
+    }
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("toml"); ap.add_argument("wasm")
+    ap.add_argument("-o", "--out")
+    ap.add_argument("--abi", default=os.path.join(sfwasm.repo_root(), "sdk/abi/imports.txt"))
+    a = ap.parse_args()
+    s = json.dumps(manifest(a.toml, a.wasm, a.abi), indent=2) + "\n"
+    if a.out:
+        open(a.out, "w").write(s)
+    else:
+        sys.stdout.write(s)
+
+
+if __name__ == "__main__":
+    main()

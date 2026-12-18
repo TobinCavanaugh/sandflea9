@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""sf-check-imports — fail if a module imports anything the kernel doesn't provide.
+
+  sf-check-imports [--abi sdk/abi/imports.txt] [--allow compositor] app.wasm...
+
+Checks, per import:
+  * (module, name) exists in the ABI table
+  * the signature matches exactly (a mismatch is a link error in wasm3,
+    which surfaces only when the function is first called)
+  * its class is 'app' (or explicitly allowed with --allow, e.g. a WM)
+And per module: exports `_start` with no params (the kernel calls it with 0
+args unless the wasi_argv launch flag is set).
+Exit status 1 on any problem.
+"""
+import argparse, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sfwasm
+
+
+def check(path, abi, allow):
+    errs = []
+    info = sfwasm.parse(path)
+    for imp in info["imports"]:
+        key = (imp["module"], imp["name"])
+        label = f"{imp['module']}.{imp['name']}"
+        if imp["kind"] != "func":
+            errs.append(f"{label}: imports a {imp['kind']}; the kernel only provides functions")
+            continue
+        if key not in abi:
+            errs.append(f"{label} {imp['sig']}: not provided by the kernel (abi table)")
+            continue
+        want, cls = abi[key]
+        if imp["sig"] != want:
+            errs.append(f"{label}: signature {imp['sig']} != kernel {want}")
+        if cls != "app" and cls not in allow:
+            errs.append(f"{label}: class '{cls}' is not callable by apps")
+    sig = sfwasm.export_sig(path, "_start")
+    if sig is None:
+        errs.append("no exported _start")
+    elif not sig.endswith("()"):
+        errs.append(f"_start has params {sig}; export it with none and read argv via WASI")
+    return errs
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--abi", default=os.path.join(sfwasm.repo_root(), "sdk/abi/imports.txt"))
+    ap.add_argument("--allow", action="append", default=[], help="extra import class to permit")
+    ap.add_argument("--no-start", action="store_true", help="skip the _start check (libraries, sig tests)")
+    ap.add_argument("wasm", nargs="+")
+    a = ap.parse_args()
+    version, abi = sfwasm.load_abi(a.abi)
+    bad = 0
+    for w in a.wasm:
+        errs = check(w, abi, a.allow)
+        if a.no_start:
+            errs = [e for e in errs if "_start" not in e]
+        n = len(sfwasm.parse(w)["imports"])
+        if errs:
+            bad += 1
+            print(f"FAIL {w} (abi {version})")
+            for e in errs:
+                print(f"  - {e}")
+        else:
+            print(f"ok   {w}: {n} imports, all in abi {version}")
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main()

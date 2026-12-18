@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# sfcc — C compiler driver for sandfleaOS apps.
+#
+#   sfcc [clang args...] -o app.wasm      compile + link an app
+#   sfcc -c foo.c -o foo.o                compile only (flags applied, no post-processing)
+#
+# What it does on top of wasi-sdk's clang:
+#   * --target=wasm32-wasip1 and the wasm3 0.5 MVP feature set (no bulk-memory,
+#     sign-ext, mutable-globals export, nontrapping-fptoint, simd, reference-types)
+#   * -I sdk/include (sf.h) and links sdk/stubs/*.c (poll_oneoff avoidance, see wasi_stubs.c)
+#   * plain `_start` with no params (the wasi-libc default; sandflea calls _start with 0 args)
+#   * wasm-strip, then a wasm2wat | wat2wasm round trip: prebuilt wasi-libc
+#     contains overlong (5-byte) LEB call_indirect operands that wasm3 0.5.0
+#     rejects with "LEB encoded value overflow"; the round trip re-encodes them.
+#
+# Env: WASI_SDK (default /opt/wasi-sdk), WABT (default /opt/wabt, falls back to PATH),
+#      SFCC_NO_STRIP=1 keeps names/debug sections, SFCC_VERBOSE=1 echoes commands.
+set -euo pipefail
+
+SDK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+WASI_SDK="${WASI_SDK:-/opt/wasi-sdk}"
+CLANG="$WASI_SDK/bin/clang"
+[ -x "$CLANG" ] || { echo "sfcc: wasi-sdk clang not found at $CLANG (set WASI_SDK)" >&2; exit 2; }
+
+wabt_tool() {
+    if [ -n "${WABT:-}" ] && [ -x "$WABT/bin/$1" ]; then echo "$WABT/bin/$1"
+    elif [ -x "/opt/wabt/bin/$1" ]; then echo "/opt/wabt/bin/$1"
+    elif command -v "$1" >/dev/null; then command -v "$1"
+    else echo "sfcc: $1 (wabt) not found; set WABT" >&2; exit 2; fi
+}
+
+MVP_FLAGS=(--target=wasm32-wasip1
+  -mno-bulk-memory -mno-sign-ext -mno-mutable-globals
+  -mno-nontrapping-fptoint -mno-simd128 -mno-reference-types)
+INC_FLAGS=(-I "$SDK_DIR/include")
+
+run() { [ "${SFCC_VERBOSE:-0}" = 1 ] && echo "+ $*" >&2; "$@"; }
+
+# Compile-only / preprocess / assemble modes: no link, no post-processing.
+out=""; compile_only=0; prev=""
+for a in "$@"; do
+    case "$a" in -c|-S|-E|-M|-MM) compile_only=1 ;; esac
+    [ "$prev" = "-o" ] && out="$a"
+    case "$a" in -o?*) out="${a#-o}" ;; esac
+    prev="$a"
+done
+if [ $compile_only = 1 ]; then
+    exec "$CLANG" "${MVP_FLAGS[@]}" "${INC_FLAGS[@]}" "$@"
+fi
+[ -n "$out" ] || { echo "sfcc: link mode needs -o out.wasm" >&2; exit 2; }
+
+# Rewrite -o so clang writes to a temp file; the final path gets the fixed module.
+tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+args=(); prev=""
+for a in "$@"; do
+    if [ "$prev" = "-o" ]; then args+=("$tmp/raw.wasm")
+    else case "$a" in -o?*) args+=("-o$tmp/raw.wasm") ;; *) args+=("$a") ;; esac; fi
+    prev="$a"
+done
+
+run "$CLANG" "${MVP_FLAGS[@]}" "${INC_FLAGS[@]}" "${args[@]}" "$SDK_DIR"/stubs/*.c
+
+if [ "${SFCC_NO_STRIP:-0}" != 1 ]; then run "$(wabt_tool wasm-strip)" "$tmp/raw.wasm"; fi
+run "$(wabt_tool wasm2wat)" "$tmp/raw.wasm" -o "$tmp/rt.wat"
+run "$(wabt_tool wat2wasm)" "$tmp/rt.wat" -o "$tmp/rt.wasm"
+mkdir -p "$(dirname "$out")"
+mv "$tmp/rt.wasm" "$out"

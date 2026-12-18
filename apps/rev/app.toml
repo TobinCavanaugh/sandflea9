@@ -1,0 +1,8 @@
+# sandflea app marker: build/build_filesystem.sh discovers apps/*/app.toml
+[app]
+name = "rev"
+version = "0.1.0"
+description = "Reverse the characters of each line (UTF-8 aware)"
+drive = "A"            # drive to stage into (A = boot drive)
+dest = "bin"           # directory on that drive; installed as bin/rev.wasm
+# extra = ["file.txt"]  # optional extra files (relative to this dir) staged alongside

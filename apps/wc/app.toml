@@ -1,0 +1,8 @@
+# sandflea app marker: build/build_filesystem.sh discovers apps/*/app.toml
+[app]
+name = "wc"
+version = "0.1.0"
+description = "Count lines, words, characters and bytes"
+drive = "A"            # drive to stage into (A = boot drive)
+dest = "bin"           # directory on that drive; installed as bin/wc.wasm
+# extra = ["file.txt"]  # optional extra files (relative to this dir) staged alongside
