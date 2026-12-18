@@ -11,6 +11,14 @@
 # Persistent drives are created once and preserved across builds.
 # Uses `mke2fs -F -F -d` for single-pass filesystem generation (<0.3s).
 #
+# Apps: every apps/<dir>/app.toml marks an app. They are built with
+# `make -C apps` (wasi-sdk + the /opt/wabt release tools, never build_wabt.sh
+# outputs, so this stays independent of build_wabt.sh) and each
+# apps/build/<name>.wasm, plus any `extra` files, is staged onto the drive and
+# directory named by its app.toml (`drive`, `dest`). Skipped with a warning
+# if wasi-sdk is missing. Apps for a persistent drive only land when that
+# image is freshly created.
+#
 # Safe to run in parallel with build_wabt.sh (no shared resources).
 set -e
 . "$(dirname "$0")/lib.sh"
@@ -21,6 +29,41 @@ cd "$PROJECT_ROOT"
 if [ ! -d "drives" ]; then
     warn "No drives/ directory found; skipping filesystem creation."
     exit 0
+fi
+
+# Build and stage apps into $APP_STAGE/<drive>/<dest>/ (merged per drive below)
+APP_STAGE="$OBJ_DIR/apps_stage"
+rm -rf "$APP_STAGE"
+if ls apps/*/app.toml >/dev/null 2>&1; then
+    if [ ! -x "${WASI_SDK:-/opt/wasi-sdk}/bin/clang" ]; then
+        warn "wasi-sdk not found (set WASI_SDK); skipping apps/"
+    elif ! make -C apps >/dev/null; then
+        warn "make -C apps failed; skipping apps/"
+    else
+        python3 - "$APP_STAGE" apps/*/app.toml <<'PY'
+import os, re, shutil, sys
+def load(path):  # tomllib when available, else a tiny `key = "v"` / `key = ["a"]` reader
+    try:
+        import tomllib
+        with open(path, "rb") as f: return tomllib.load(f).get("app", {})
+    except ImportError:
+        app = {}
+        for line in open(path):
+            m = re.match(r'\s*(\w+)\s*=\s*(\[.*?\]|"[^"]*")', line)
+            if m: app[m[1]] = re.findall(r'"([^"]*)"', m[2]) if m[2][0] == "[" else m[2][1:-1]
+        return app
+stage = sys.argv[1]
+for toml in sys.argv[2:]:
+    d = os.path.dirname(toml); app = load(toml)
+    name, drive, dest = app.get("name", os.path.basename(d)), app.get("drive", "A"), app.get("dest", "bin").strip("/")
+    out = os.path.join(stage, drive, dest)
+    os.makedirs(out, exist_ok=True)
+    shutil.copy(os.path.join("apps/build", os.path.basename(d) + ".wasm"), os.path.join(out, name + ".wasm"))
+    for extra in app.get("extra", []):
+        shutil.copy(os.path.join(d, extra), out)
+    print(f"  app {name} -> {drive}:/{dest}/{name}.wasm")
+PY
+    fi
 fi
 
 for drive_dir in drives/*/; do
@@ -76,6 +119,7 @@ for drive_dir in drives/*/; do
     # Copy drive contents to staging area and remove metadata
     cp -r "$drive_dir". "$STAGE_DIR/"
     rm -f "$STAGE_DIR/.driveinfo"
+    [ -d "$APP_STAGE/$drive_name" ] && cp -r "$APP_STAGE/$drive_name/." "$STAGE_DIR/"
 
     # For boot drive A, auto-inject wat scripts and compiled user wasm binaries
     if [ "$drive_name" = "A" ]; then
