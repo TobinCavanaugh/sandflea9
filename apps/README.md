@@ -22,11 +22,14 @@ The image build installs them automatically to `bin/` on drive A (see
 |---|---|---|
 | `base64` | `-d` `-i` `-w COLS` | GNU output format, 76-column wrap |
 | `basename` | `-a` `-s SUF` `-z`, `NAME [SUFFIX]` | |
+| `cmp` | `-b` `-i SKIP1[:SKIP2]` `-l` `-n LIMIT` `-s`, `FILE1 [FILE2 [SKIP1 [SKIP2]]]` | GNU diffutils 3.8 wording; exit 0/1/2 |
 | `cp` | `-n` `-v` `-f`; `SRC DST`, `SRC... DIR/` | regular files only, see gaps |
 | `cut` | `-b` `-c` `-f LIST`, `-d` `-s`, `--complement`, `--output-delimiter` | `-c` = bytes (no multibyte) |
 | `dirname` | `-z` | |
 | `echo` | `-n` `-e` `-E` | escapes `\a\b\c\e\f\n\r\t\v\\ \0NNN \xHH` |
+| `factor` | numbers as operands or on stdin | up to 2^64-1 (Miller-Rabin + Pollard rho); no bignums |
 | `false` / `true` | | |
+| `fold` | `-b` `-s` `-w N`, `-N` | tabs advance to the next multiple of 8 |
 | `grep` | `-E` `-F` `-G` `-e` `-f` `-i` `-y` `-v` `-w` `-x` `-c` `-l` `-L` `-q` `-s` `-m N` `-n` `-H` `-h` `-o` | POSIX BRE/ERE via wasi-libc regex; no `-r` (no readdir) |
 | `head` | `-n [-]N` `-c [-]N` `-N` `-q` `-v` | K/M/G suffixes |
 | `hexdump` | `-C` `-n LEN` `-s OFF` `-v` | canonical (`-C`) format only |

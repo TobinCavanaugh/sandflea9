@@ -190,3 +190,31 @@ touch -c nothere.txt; ls nothere.txt 2>/dev/null; echo $?
 touch n.txt; wc -c n.txt
 tee t1.txt t2.txt < n.txt > /dev/null; cat t1.txt t2.txt
 tee -a nonl.txt < words.txt; cat nonl.txt
+# cmp
+cmp n.txt n.txt; echo $?
+cmp n.txt nonl.txt; echo $?
+cmp -s n.txt nonl.txt; echo $?
+cmp -l n.txt nonl.txt; echo $?
+cmp -b n.txt nonl.txt; echo $?
+cmp -n 2 n.txt nonl.txt; echo $?
+cmp -i 1 n.txt n.txt; echo $?
+cmp bin.dat n.txt; echo $?
+head -c 100 n.txt > p.txt; cmp n.txt p.txt; echo $?
+head -c 100 n.txt > p.txt; cmp -l p.txt n.txt; echo $?
+: > e.txt; cmp e.txt n.txt; echo $?
+cmp n.txt missing.txt; echo $?
+cmp n.txt n.txt 3 3; echo $?
+# fold
+fold -w 7 n.txt
+fold -w 5 -s n.txt
+fold -b -w 3 nonl.txt
+fold -3 n.txt
+printf 'a\tbc\tdefgh ijk lmnop\n' > t.txt; fold -w 10 t.txt; fold -w 10 -s t.txt; fold -b -w 4 t.txt
+printf 'aaaaaaaaaaaaaaaaaaaa bb\n' > t.txt; fold -s -w 6 t.txt
+fold -w 0 n.txt; echo $?
+# factor
+factor 0 1 2 3 4 12 97 360 1001
+factor 18446744073709551615 18446744073709551557 600851475143
+factor 9223372036854775807 4294967297 999999000001
+factor abc; echo $?
+factor -- -5; echo $?
