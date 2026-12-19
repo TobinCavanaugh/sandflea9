@@ -1,0 +1,7 @@
+# sandflea app marker: build/build_filesystem.sh discovers apps/*/app.toml
+[app]
+name = "stdintest"
+version = "0.1.0"
+description = "OS test: keyboard stdin semantics (interactive)"
+drive = "A"
+dest = "ostest"         # test apps live in ostest/, apart from the tools in bin/

@@ -14,6 +14,8 @@
 #     app         callable by any app
 #     compositor  kernel checks caller == compositor pid; apps must not import
 #     program     per-program contract (doom/quake via link_extra); apps must not import
+#     missing     NOT provided by the kernel; listed so OS test apps (ostest/) may
+#                 probe for it on purpose. Ordinary apps fail the check.
 #
 abi 0
 
@@ -41,6 +43,7 @@ wasi_snapshot_preview1  fd_filestat_get      i(ii)          app
 # NOT provided (wasi-libc pulls some in; stub or avoid): poll_oneoff, fd_readdir,
 # path_create_directory, path_unlink_file, path_rename, sched_yield, fd_pread,
 # fd_pwrite, fd_tell, fd_filestat_set_*, sock_*.
+wasi_snapshot_preview1  fd_tell              i(ii)          missing
 # Note: the kernel intends to alias wasi_unstable.fd_seek, but the LINK macro
 # uses `ns`, so it re-links preview1 instead; wasi_unstable is not listed here.
 

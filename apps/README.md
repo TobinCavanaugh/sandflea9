@@ -49,6 +49,31 @@ imports. It's not a CLI tool.
 Exit status follows GNU: 0 on success, 1 on error (grep and `sort -c`: 1 = no
 match/unsorted, 2 = error). Bad options print a short usage line to stderr.
 
+## OS test apps (`ostest/`)
+
+Self-checking programs that poke kernel features from userspace and try to
+break them. Each prints one `PASS`/`FAIL`/`KNOWN`/`SKIP` line per check and
+exits nonzero if anything FAILs (`KNOWN` = a failure with an open issue).
+Pass a check-id prefix to run one group, e.g. `wasm ostest/fstest.wasm F5`.
+
+| app | covers |
+|---|---|
+| `fstest [-d DIR] [ONLY]` | WASI files on drive B by default: create/read/close, seek SET/CUR/END/negative/>4 GiB/past EOF, 1 MiB file across indirect blocks + in-place overwrite, O_TRUNC/O_EXCL/O_DIRECTORY/APPEND, two handles on one file, fd exhaustion, long/odd names, cross-drive reads, fd numbering vs the preopen |
+| `memtest` | memory.grow to 64 MiB; out-of-bounds pointers/lengths passed to fd_write, fd_read, env.fd_read, path_open, args_get, clock_time_get, fd_filestat_get, random_get, env.fd_open |
+| `ipctest [ONLY]` | shm create/attach/detach, bounds, zeroing, bad ids/handles, 300 regions, multi-page privacy (`I3`, opt-in), signals to self/bad pids |
+| `proctest` | self-check plus manual modes: `trap unreachable\|div0\|oob\|stack\|indirect\|abort`, `exit N`, `deepexit N`, `spawn N CMD...` (env.shell_exec loop), `ftell` |
+| `disptest [ONLY]` | getResolution/claimBuffer, present/presentRect with clamped bad rects, 128-window limit, stale handles, setTitle/surface.attach/winput.poll with bad pointers |
+| `timetest [ONLY]` | WASI clock resolution, monotonicity, REALTIME vs uptime, bad clock ids, agreement with env.clock_ms |
+| `stdintest` | interactive: fd 0 filetype/isatty, 2-iovec line read, Ctrl-D EOF |
+
+`--unsafe CASE` / `--overflow CASE` modes make one hostile call that is
+expected to crash a kernel without the matching fix; run them on a scratch
+boot only. They exist as minimal repros for filed issues.
+
+Test apps live in `<name>/` with `dest = "ostest"` in `app.toml`. `make check`
+lets them import functions marked `missing` in `sdk/abi/imports.txt` (to probe
+for them); ordinary tools may not.
+
 ## Using them on sandfleaOS today
 
 * **Invocation:** `wasm bin/NAME.wasm ...`. The shell has no PATH lookup yet;

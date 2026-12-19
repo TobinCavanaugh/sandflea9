@@ -39,8 +39,14 @@ $(BUILD)/test-sf_sigs.wasm: tests/sf_sigs.c $(DEPS)
 	@mkdir -p $(BUILD)
 	bash $(SFCC) $(CFLAGS) -o $@ $<
 
+# OS test apps (dest = "ostest") may import 'missing' functions on purpose to
+# probe for them; everything else must stick to what the kernel provides.
+OSTESTS := $(notdir $(patsubst %/app.toml,%,$(shell grep -l '^dest *= *"ostest"' */app.toml)))
+TOOLS   := $(filter-out $(OSTESTS),$(APPS))
+
 check: check-names $(WASMS) $(BUILD)/test-sf_sigs.wasm
-	$(PY) tools/sf-check-imports $(WASMS)
+	$(PY) tools/sf-check-imports $(TOOLS:%=$(BUILD)/%.wasm)
+	$(if $(OSTESTS),$(PY) tools/sf-check-imports --allow missing $(OSTESTS:%=$(BUILD)/%.wasm))
 	$(PY) tools/sf-check-imports $(BUILD)/test-sf_sigs.wasm
 
 # ext2 lookup prefix-matches names, so no installed file name may be a

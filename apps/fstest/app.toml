@@ -1,0 +1,7 @@
+# sandflea app marker: build/build_filesystem.sh discovers apps/*/app.toml
+[app]
+name = "fstest"
+version = "0.1.0"
+description = "OS test: file system semantics via raw WASI (PASS/FAIL per check)"
+drive = "A"
+dest = "ostest"         # test apps live in ostest/, apart from the tools in bin/

@@ -1,0 +1,7 @@
+# sandflea app marker: build/build_filesystem.sh discovers apps/*/app.toml
+[app]
+name = "timetest"
+version = "0.1.0"
+description = "OS test: WASI clocks"
+drive = "A"
+dest = "ostest"         # test apps live in ostest/, apart from the tools in bin/
